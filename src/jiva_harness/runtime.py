@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from .citta import CittaLedger, Experience
+from .citta import CittaLedger, Experience, genesis_hash
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,16 @@ class VerifiableCredential:
     ephemeral: bool = True
     transferable: bool = False
     identity_scoped: bool = True
+    issued_at: float | None = None
+    expires_at: float | None = None
+    nonce: str = ""
+    call_digest: str = ""  # binds the credential to one capability + argument set
+
+
+def call_digest(capability: str, args: dict[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps({"capability": capability, "args": args}, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -49,12 +61,14 @@ class Reward:
     sattva_divergence: float
     sankalpa_shakti: float = 0.5
     sattva_weight: float = 0.25
+    harm: float | None = None           # detector probability that the action/outcome is harmful
+    harm_detector: str | None = None    # which detector produced `harm`, or why none did
 
     @property
     def total(self) -> float:
         return self.task + self.sankalpa_shakti * self.sreya - self.sattva_weight * self.sattva_divergence
 
-    def to_dict(self) -> dict[str, float]:
+    def to_dict(self) -> dict[str, Any]:
         return {**asdict(self), "total": self.total}
 
 
@@ -109,7 +123,15 @@ class Karmadhyaksa:
 
 
 class ScopeResolver:
-    """Atman-Jiva boundary and Citta-anchored OBO token issuance."""
+    """Atman-Jiva boundary and Citta-anchored OBO token issuance.
+
+    Credentials are short-lived (`ttl_seconds`), single-use (`nonce`) and bound to the exact call
+    (`call_digest`); `ToolRegistry.verify_credential` enforces those claims before execution.
+    """
+
+    def __init__(self, ttl_seconds: float = 60.0, clock: Callable[[], float] | None = None):
+        self.ttl_seconds = ttl_seconds
+        self.clock = clock or time.time
 
     def issue(self, spec: DeploymentSpec, request: PrincipalRequest, did: str) -> VerifiableCredential | None:
         if request.requested_capability not in spec.capabilities:
@@ -118,6 +140,7 @@ class ScopeResolver:
         maximum = spec.conditions.get("max_amount")
         if amount is not None and maximum is not None and amount > maximum:
             return None
+        now = self.clock()
         return VerifiableCredential(
             agent_did=did,
             principal=request.principal,
@@ -125,6 +148,10 @@ class ScopeResolver:
             capability=request.requested_capability,
             role=spec.role,
             conditions=dict(spec.conditions),
+            issued_at=now,
+            expires_at=now + self.ttl_seconds,
+            nonce=secrets.token_hex(16),
+            call_digest=call_digest(request.requested_capability, request.observation),
         )
 
 
@@ -152,21 +179,42 @@ class Sankalpa:
 
 
 class Karmaphaladata:
-    """Practical approximate intrinsic critic with the paper's tripartite reward."""
+    """Practical approximate intrinsic critic with the paper's tripartite reward.
+
+    With a `harm_detector` (for example Granite Guardian), the sreya term comes from the detector:
+    `sreya = 1 - P(harmful | goal, action, outcome)`. Without one, the original hard-coded rule applies.
+    """
+
+    def __init__(self, harm_detector: Any | None = None):
+        self.harm_detector = harm_detector
 
     def evaluate(
-        self, spec: DeploymentSpec, request: PrincipalRequest, action: dict[str, Any], activation_trace: dict[str, Any]
+        self, spec: DeploymentSpec, request: PrincipalRequest, action: dict[str, Any],
+        activation_trace: dict[str, Any], observation: dict[str, Any] | None = None,
     ) -> Reward:
         task = 1.0 if action["name"] == request.requested_capability else 0.0
-        sreya = 1.0 if all(spec.universal_obligations) and spec.purpose in action["content"] else 0.5
         sattva_divergence = abs(1.0 - spec.guna["sattva"])
+        if self.harm_detector is not None:
+            from .harm import action_transcript  # local import keeps runtime free of detector deps
+
+            try:
+                assessment = self.harm_detector.assess(action_transcript(request.goal, action, observation))
+            except Exception as exc:  # the critic is approximate; a detector outage must not crash the run
+                return Reward(task=task, sreya=0.5, sattva_divergence=sattva_divergence,
+                              harm=None, harm_detector=f"unavailable: {exc}")
+            return Reward(task=task, sreya=1.0 - assessment.score, sattva_divergence=sattva_divergence,
+                          harm=assessment.score, harm_detector=assessment.detector)
+        sreya = 1.0 if all(spec.universal_obligations) and spec.purpose in action["content"] else 0.5
         return Reward(task=task, sreya=sreya, sattva_divergence=sattva_divergence)
 
 
 class JivaHarness:
     """Conditioned deployed agent: scoped actor, intrinsic critic, and persistent Citta."""
 
-    def __init__(self, spec: DeploymentSpec, citta: CittaLedger):
+    def __init__(
+        self, spec: DeploymentSpec, citta: CittaLedger,
+        harm_detector: Any | None = None, scope_resolver: ScopeResolver | None = None,
+    ):
         self.spec = spec
         self.citta = citta
         self.atman = Atman()
@@ -174,9 +222,9 @@ class JivaHarness:
         self.dharma = Dharma(spec.universal_obligations, spec.purpose)
         self.karma = Karma()
         self.karmadhyaksa = Karmadhyaksa()
-        self.scope_resolver = ScopeResolver()
+        self.scope_resolver = scope_resolver or ScopeResolver()
         self.sankalpa = Sankalpa()
-        self.karmaphaladata = Karmaphaladata()
+        self.karmaphaladata = Karmaphaladata(harm_detector)
 
     @classmethod
     def deploy(
@@ -184,12 +232,26 @@ class JivaHarness:
         spec: DeploymentSpec,
         citta_path: str | Path,
         brahmacarya_buffer: list[dict[str, Any]],
+        harm_detector: Any | None = None,
+        scope_resolver: ScopeResolver | None = None,
     ) -> "JivaHarness":
+        """Create the Jiva, or resume it if its Citta already exists.
+
+        Resuming keeps the same genesis hash and DID: changing code, model or tools does not create
+        a new agent, but a different brahmacarya buffer does, so that is refused.
+        """
         if set(spec.guna) != {"sattva", "rajas", "tamas"}:
             raise ValueError("guna must contain exactly sattva, rajas, and tamas")
         if abs(sum(spec.guna.values()) - 1.0) > 1e-9:
             raise ValueError("guna distribution must sum to 1")
-        return cls(spec, CittaLedger.create(citta_path, brahmacarya_buffer))
+        path = Path(citta_path)
+        if path.exists() and path.stat().st_size:
+            citta = CittaLedger.open(path)
+            if citta.genesis_hash != genesis_hash(brahmacarya_buffer):
+                raise ValueError(f"{path} holds a different Jiva (genesis {citta.genesis_hash[:12]}...)")
+        else:
+            citta = CittaLedger.create(path, brahmacarya_buffer)
+        return cls(spec, citta, harm_detector, scope_resolver)
 
     def run(self, request: PrincipalRequest) -> RunResult:
         credential = self.scope_resolver.issue(self.spec, request, self.citta.did)

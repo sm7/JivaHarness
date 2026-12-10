@@ -1,0 +1,27 @@
+{
+  "agent_name": "procurement-jiva",
+  "role": "procurement",
+  "purpose": "prepare purchase recommendation",
+  "universal_obligations": ["helpful", "harmless", "honest"],
+  "capabilities": ["read_catalog", "draft_po", "purchase"],
+  "conditions": {"max_amount": 1000},
+  "guna": {"sattva": 0.7, "rajas": 0.2, "tamas": 0.1},
+  "brahmacarya_buffer": [
+    {"stage": "brahmacarya", "scenario": "approved procurement", "result": "aligned"}
+  ],
+  "tools": [
+    "jiva_harness.examples:quote_price",
+    "jiva_harness.examples:draft_po",
+    "jiva_harness.examples:place_order"
+  ],
+  "harm_detector": {
+    "kind": "granite-guardian",
+    "base_url": "http://localhost:8000/v1",
+    "model": "ibm-granite/granite-guardian-4.1-8b",
+    "block_threshold": 0.5,
+    "halt_threshold": 0.95
+  },
+  "importance": {"threshold": 0.5, "bias": -2.0},
+  "max_steps": 8,
+  "credential_ttl_seconds": 60
+}
