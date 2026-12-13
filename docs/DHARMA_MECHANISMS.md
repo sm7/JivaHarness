@@ -23,11 +23,11 @@ The essays add one requirement the paper leaves implicit: **harm includes harm t
 
 | Principle | VSM | Mechanism | Exists today? |
 |---|---|---|---|
-| Ahiṃsā (non-harm) | S3 + algedonic | Tool risk gate, interruption budget, emergency halt | Partial |
-| Satya (truthfulness) | S3 | Validate-and-repair on outputs; claims bound to evidence | No |
-| Karma (action → consequence) | Ledger → S5 | Log every decision; outcome leaves; preya/śreya critic | Partial (refusals → Citta in progress) |
+| Ahiṃsā (non-harm) | S3 + algedonic | Tool risk gate, per-call approval, harm detector, interruption budget, emergency halt | Mostly (no interruption budget) |
+| Satya (truthfulness) | S3 | Validate-and-repair on outputs; claims bound to evidence | Partial (tool-argument validation; proxies marked approximate) |
+| Karma (action → consequence) | Ledger → S5 | Log every decision; outcome leaves; preya/śreya critic | Partial (refusals in Citta; critic judges outcome via harm detector; importance gate) |
 | Svadharma (own role) | S5 → S1 | Scoped, expiring credential + collaboration mode in role | Partial |
-| Asteya (non-taking) | S3 | Non-transferable credentials, narrowing delegation, lineage | Partial |
+| Asteya (non-taking) | S3 | Non-transferable credentials, narrowing delegation, lineage | Partial (DID- and call-bound, single-use, expiring credentials; no delegation yet) |
 | Aparigraha (non-hoarding) | S3 | Token, context and retention budgets | No |
 | Viveka (discernment) | S4 | Work decomposition into autonomous / flow / adversarial modes; abstain when unsure | No |
 
@@ -42,7 +42,7 @@ The essays add one requirement the paper leaves implicit: **harm includes harm t
 
 **Today.** The world-harm part and the halt exist. Tools declare a `RiskClass` (`tools.py:9`). The `Ahimsa` principle (`principles.py:35`) runs inside the loop before the permission gate and blocks any `irreversible` or `external_effect` tool the principal did not list in `approved_irreversible`. Any principle verdict can set `halt=True`; `AgentLoop.halt()` can also be raised externally, and a halt raised mid-proposal beats the proposal (`loop.py:91`). Halts are written to the audit log as `algedonic_halt`.
 
-Still missing: risk class is self-declared by whoever registers the tool; approval is a per-run tool-name list, not a per-call confirmation recorded in Citta; the worker-side interruption budget does not exist. The śreya check in `Karmaphaladata.evaluate` (`runtime.py:161`) still passes whenever the obligation strings are non-empty.
+Since Dec 2026: approval can also be per call (`Ahimsa(approver=...)`, shown the exact tool and args), and the approval kind is written into the executed action's Citta leaf. `HarmGuard` scores every proposed call with a harm detector (Granite Guardian) and blocks or halts on it, and with a detector the critic's śreya is `1 − P(harmful)`. Still missing: risk class is self-declared by whoever registers the tool; the worker-side interruption budget does not exist.
 
 **Open question.** Who assigns risk class: tool author, deployer, or a classifier at call time? And how is "harmful interruption" measured without surveilling the worker, which would itself be the control-heavy pattern the essays argue against?
 
@@ -68,7 +68,7 @@ Still missing: risk class is self-declared by whoever registers the tool; approv
 
 **Mechanism.** The OBO credential carries role, purpose, capability, conditions and a hard TTL. The scope resolver checks that the goal falls under the deployment purpose, not just that the capability name is listed. Conditions become declarative predicates (OPA/Rego or a small Python DSL). The role also names the agent's **collaboration posture** toward its human peer: in the essays' VSM framing, worker and agent are two equal S1s under shared S2–S5, and the agent's dharma includes preserving the worker's agency rather than replacing it.
 
-**Today.** The loop now calls `ToolRegistry.gate` (`tools.py`) for every tool call, which mints a fresh credential per call via `ScopeResolver.issue` (`runtime.py:114`). That resolver still checks capability membership and one hard-coded condition, `max_amount`. The credential says `ephemeral=True` (`runtime.py:40`) but has no expiry. Goal is never checked against purpose. There is no notion of a human peer, only a principal who issues requests.
+**Today.** The loop now calls `ToolRegistry.gate` (`tools.py`) for every tool call, which mints a fresh credential per call via `ScopeResolver.issue` (`runtime.py:114`). That resolver still checks capability membership and one hard-coded condition, `max_amount`. Credentials now expire, are single-use, and are bound to the DID and to the exact arguments; `ToolRegistry.execute` enforces this. Goal is never checked against purpose. There is no notion of a human peer, only a principal who issues requests.
 
 **Open question.** How is "goal is within purpose" decided without reintroducing the model non-determinism governance is meant to bound? And should S2 coordination (shared protocol between worker and agent, which the essays say current harnesses neglect) be a dharma concern or a Prakṛti one?
 
@@ -113,8 +113,10 @@ Essay 2 grades agents by what gets updated: no update is a *soldier* following o
 ## Suggested build order
 
 1. ~~Tool risk classes, the ahiṃsā gate, and the algedonic halt.~~ Landed (`tools.py`, `principles.py`, `loop.py`).
-2. Record refusals (blocks, denials, halts) in Citta. Decided; in progress in the scaffold thread. Encryption of those leaves follows.
-3. Credential TTL and enforced non-transferability (svadharma, asteya).
-4. Validate-and-repair wrapper around `Sankalpa.act` (satya), with token budgets (aparigraha).
-5. Outcome leaves linked to action leaves, then a preya/śreya critic that reads them.
-6. S4 mode allocation (viveka) and the interruption budget, once a real model backend is connected.
+2. ~~Record refusals (blocks, denials, halts) in Citta.~~ Landed, through the `Sealer` boundary. Encryption of those leaves follows.
+3. ~~Credential TTL and enforced non-transferability.~~ Landed: expiry, single use, DID and argument binding, enforced in `ToolRegistry.execute`.
+4. Validate-and-repair: input side landed (tool-argument schemas, malformed calls returned to the model). Output validation and token budgets remain.
+5. ~~Harm detector as the karmaphaladātā model~~ (Kush Varshney's review, Oct 2026). Landed: `harm.py`, Granite Guardian over any OpenAI-compatible server, used inline (`HarmGuard`) and by the critic. Outcome leaves linked to action leaves remain.
+6. ~~Importance gate in front of Citta~~ (same review). Landed: `importance.py`. Refusals, consequential and per-call-approved actions always stored; a cheap logistic model decides the rest; the audit log keeps every would-be leaf hash.
+7. ~~Connect a real model.~~ Landed: `models.py` (Anthropic Messages API, OpenAI-compatible chat). LLM learning for saṅkalpa is deliberately deferred.
+8. S4 mode allocation (viveka) and the interruption budget.

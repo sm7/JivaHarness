@@ -15,6 +15,11 @@ def _hash(value: Any) -> str:
     return hashlib.sha256(_canonical(value)).hexdigest()
 
 
+def genesis_hash(brahmacarya_buffer: list[dict[str, Any]]) -> str:
+    """L_0: the hash of the brahmacarya playback buffer, the Jiva's stable identity anchor."""
+    return _hash(brahmacarya_buffer)
+
+
 def _pair(left: str, right: str) -> str:
     return hashlib.sha256(bytes.fromhex(left) + bytes.fromhex(right)).hexdigest()
 
@@ -64,10 +69,34 @@ class CittaLedger:
     @classmethod
     def create(cls, path: str | Path, brahmacarya_buffer: list[dict[str, Any]]) -> "CittaLedger":
         path = Path(path)
+        if path.exists() and path.stat().st_size:
+            # Overwriting a Citta would silently destroy an agent's identity and conduct history.
+            raise FileExistsError(f"Citta already exists at {path}; use CittaLedger.open to resume it")
         path.parent.mkdir(parents=True, exist_ok=True)
-        genesis_hash = _hash(brahmacarya_buffer)
-        path.write_text(json.dumps({"type": "genesis", "genesis_hash": genesis_hash}, sort_keys=True) + "\n", encoding="utf-8")
-        return cls(path, genesis_hash)
+        genesis = genesis_hash(brahmacarya_buffer)
+        path.write_text(json.dumps({"type": "genesis", "genesis_hash": genesis}, sort_keys=True) + "\n", encoding="utf-8")
+        return cls(path, genesis)
+
+    @classmethod
+    def open(cls, path: str | Path) -> "CittaLedger":
+        """Resume a ledger from disk, re-hashing every leaf. Raises ValueError on any tampering."""
+        path = Path(path)
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+        if not rows or rows[0].get("type") != "genesis":
+            raise ValueError(f"{path} has no genesis record")
+        records: list[CittaRecord] = []
+        for expected_index, row in enumerate(rows[1:], start=1):
+            experience = Experience(**row["experience"])
+            leaf = _hash(experience.to_dict())
+            if row.get("index") != expected_index or row.get("leaf_hash") != leaf:
+                raise ValueError(f"{path}: record {expected_index} does not match its leaf hash")
+            records.append(CittaRecord(expected_index, leaf, experience))
+        return cls(path, rows[0]["genesis_hash"], records)
+
+    @staticmethod
+    def leaf_hash(experience: Experience) -> str:
+        """Hash an experience exactly as `append` would, without storing it."""
+        return _hash(experience.to_dict())
 
     @property
     def did(self) -> str:
